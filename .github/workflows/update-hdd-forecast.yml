@@ -1,0 +1,69 @@
+name: Update HDD Forecast (calc)
+
+on:
+  schedule:
+    - cron: '0 3 * * *'   # каждый день в 03:00 UTC (= 06:00 МСК)
+  workflow_dispatch:
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch 16-day forecasts for all cities
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+
+          const cities = {
+            moscow:      { name: 'Москва',           lat: 55.7558, lon: 37.6173,  tz: 'Europe/Moscow'     },
+            spb:         { name: 'Санкт-Петербург',  lat: 59.9343, lon: 30.3351,  tz: 'Europe/Moscow'     },
+            novosibirsk: { name: 'Новосибирск',      lat: 55.0084, lon: 82.9357,  tz: 'Asia/Novosibirsk'  },
+            krasnodar:   { name: 'Краснодар',        lat: 45.0355, lon: 38.9753,  tz: 'Europe/Moscow'     },
+            vladivostok: { name: 'Владивосток',      lat: 43.1155, lon: 131.8855, tz: 'Asia/Vladivostok'  },
+            samara:      { name: 'Самара',           lat: 53.1959, lon: 50.1002,  tz: 'Europe/Samara'     },
+            tolyatti:    { name: 'Тольятти',         lat: 53.5078, lon: 49.4204,  tz: 'Europe/Samara'     },
+            irkutsk:     { name: 'Иркутск',          lat: 52.2870, lon: 104.3050, tz: 'Asia/Irkutsk'      },
+            tomsk:       { name: 'Томск',            lat: 56.4846, lon: 84.9476,  tz: 'Asia/Tomsk'        },
+          };
+
+          (async () => {
+            const result = {};
+            for (const [slug, c] of Object.entries(cities)) {
+              const url =
+                `https://api.open-meteo.com/v1/forecast` +
+                `?latitude=${c.lat}&longitude=${c.lon}` +
+                `&daily=temperature_2m_mean&forecast_days=16` +
+                `&timezone=${encodeURIComponent(c.tz)}`;
+
+              const resp = await fetch(url);
+              if (!resp.ok) {
+                console.error(slug, 'HTTP', resp.status);
+                process.exit(1);
+              }
+              const raw = await resp.json();
+              if (!raw.daily || !raw.daily.time || !raw.daily.temperature_2m_mean) {
+                console.error(slug, 'неожиданный формат ответа Open-Meteo');
+                process.exit(1);
+              }
+              result[slug] = raw.daily.time.map((date, i) => ({
+                date,
+                temp: raw.daily.temperature_2m_mean[i]
+              }));
+              console.log(slug.padEnd(12), result[slug].length, 'дней');
+            }
+            // ← путь: кладём рядом с index.html
+            fs.writeFileSync('calc/forecast.json', JSON.stringify(result, null, 2));
+            console.log('Готово:', Object.keys(result).length, 'городов');
+          })();
+          EOF
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add calc/forecast.json
+          git commit -m "Update 16-day Open-Meteo forecast (9 cities)" || exit 0
+          git push
