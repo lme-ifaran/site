@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>HDD по прогнозу Open-Meteo (16 дней)</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; }
+  .controls { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin-bottom: 1rem; }
+  select, button { padding: .45rem .7rem; font-size: 1rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  th, td { padding: 0.45rem 0.6rem; border: 1px solid #ccc; text-align: right; }
+  th { background: #f5f5f5; }
+  td:first-child, th:first-child { text-align: left; }
+  tr.total { font-weight: bold; background: #f0f0f0; }
+  .result { font-size: 1.4rem; padding: 1rem; background: #e8f5e9; border-radius: 8px; margin: 1rem 0; }
+  .error { padding: 1rem; background: #ffebee; border-radius: 8px; color: #c62828; }
+  #log { font-family: ui-monospace, monospace; font-size: 0.85rem; color: #666; white-space: pre-wrap; margin-bottom: 1rem; }
+  .muted { color: #555; font-size: .9rem; }
+</style>
+</head>
+<body>
+<h1>HDD по прогнозу Open-Meteo (данные из GitHub Actions, до 16 дней)</h1>
+
+<div class="controls">
+  <label for="city">Город:</label>
+  <select id="city">
+    <option value="moscow">Москва</option>
+    <option value="spb">Санкт-Петербург</option>
+    <option value="novosibirsk">Новосибирск</option>
+    <option value="krasnodar">Краснодар</option>
+    <option value="vladivostok">Владивосток</option>
+    <option value="samara">Самара</option>
+    <option value="tolyatti">Тольятти</option>
+    <option value="irkutsk">Иркутск</option>
+    <option value="tomsk">Томск</option>
+  </select>
+  <button id="btn-load">Обновить из forecast.json</button>
+</div>
+
+<div id="log"></div>
+<div id="output"></div>
+
+<script>
+const BASE_TEMP = 18;
+
+const logEl   = document.getElementById('log');
+const outEl   = document.getElementById('output');
+const citySel = document.getElementById('city');
+
+/* кеш всего forecast.json, чтобы не дёргать сеть при смене города */
+let forecastCache = null;
+
+const log = msg => { logEl.textContent = msg + '\n'; };
+
+/* ---------- загрузка forecast.json (объект по городам) ---------- */
+async function loadForecast() {
+  const resp = await fetch('./forecast.json', { cache: 'no-store' });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status} — forecast.json не найден. Убедитесь, что workflow уже выполнился.`);
+  }
+  const data = await resp.json();
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Неверный формат forecast.json: ожидается объект { city_slug: [...] }.');
+  }
+  return data;
+}
+
+/* ---------- HDD = 18 − T ---------- */
+function calcHDD(rows) {
+  return rows.map(r => ({
+    ...r,
+    hdd: (r.temp == null) ? null : (BASE_TEMP - r.temp)
+  }));
+}
+
+/* ---------- рендер ---------- */
+function render(rows, citySlug) {
+  const cityName = citySel.options[citySel.selectedIndex].text;
+  const valid = rows.filter(r => r.hdd != null);
+  const total = valid.reduce((s, r) => s + r.hdd, 0);
+
+  let html = `<div class="result">
+    <b>${cityName}</b> — сумма HDD за <b>${valid.length}</b> дн.:
+    <b>${total.toFixed(1)}</b> °C·сут
+  </div>`;
+
+  html += `<table>
+    <tr><th>Дата</th><th>Среднесуточная T, °C</th><th>HDD = 18 − T</th></tr>`;
+  for (const r of rows) {
+    const t   = r.temp == null ? '—' : r.temp.toFixed(2);
+    const hdd = r.hdd  == null ? '—' : r.hdd.toFixed(2);
+    html += `<tr><td>${r.date}</td><td>${t}</td><td>${hdd}</td></tr>`;
+  }
+  html += `<tr class="total"><td>Итого</td><td></td><td>${total.toFixed(2)}</td></tr></table>`;
+
+  html += `<p class="muted">
+    Базовая температура: ${BASE_TEMP} °C. Формула: <code>18 − T_ср</code> (без отсечения при T &gt; 18).
+    Источник: Open-Meteo (через GitHub Actions, часовой пояс города). Период: до 16 дней.
+    Город в файле: <code>${citySlug}</code>.
+  </p>`;
+
+  outEl.innerHTML = html;
+}
+
+/* ---------- отрисовка выбранного города ---------- */
+function renderCity(slug) {
+  if (!forecastCache) return;
+  const rows = forecastCache[slug];
+  if (!Array.isArray(rows) || !rows.length) {
+    outEl.innerHTML = `<div class="error">В forecast.json нет данных для города <code>${slug}</code>.</div>`;
+    return;
+  }
+  render(calcHDD(rows), slug);
+}
+
+/* ---------- обновление (перечитать файл) ---------- */
+async function reload() {
+  log(`[${new Date().toLocaleTimeString()}] загрузка forecast.json…`);
+  outEl.innerHTML = '';
+  try {
+    forecastCache = await loadForecast();
+    log(`В файле: ${Object.keys(forecastCache).length} город(ов).`);
+    renderCity(citySel.value);
+  } catch (e) {
+    log(`ОШИБКА: ${e.message}`);
+    outEl.innerHTML = `<div class="error">
+      Не удалось загрузить данные.<br><b>${e.message}</b><br><br>
+      Убедитесь, что <code>forecast.json</code> лежит рядом с этим HTML
+      и что GitHub Actions уже хотя бы раз успешно выполнился.
+    </div>`;
+  }
+}
+
+/* ---------- события ---------- */
+citySel.addEventListener('change', () => {
+  if (forecastCache) renderCity(citySel.value);
+  else reload();
+});
+document.getElementById('btn-load').onclick = reload;
+
+window.addEventListener('DOMContentLoaded', () => {
+  reload();
+});
+</script>
+</body>
+</html>
